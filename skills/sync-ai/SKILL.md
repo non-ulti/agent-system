@@ -12,6 +12,7 @@ description: >-
 
 - **공통 MCP 마스터**: `~/.agents/mcp.json`
 - **머신별 워크스페이스 설정 (선택)**: `~/.agents/sync-ai.json` (`{"workspaces": ["~/path/to/workspace"]}`)
+- **워크스페이스 전용 스킬**: `<워크스페이스>/.claude/skills/<skill-name>/` — sync-ai 가 `<워크스페이스>/.agents/skills/` 에 링크한다(Antigravity·Codex 용)
 - **공통 직접 스킬**: `~/.agents/skills/<skill-name>/SKILL.md`
 - **실행 스크립트**: `~/.local/bin/sync-ai` (미설치 시 플러그인의 `scripts/sync-ai.py` 직접 실행 또는 `./setup-sync-ai.sh`)
 
@@ -22,12 +23,14 @@ description: >-
    - `targets`를 생략하면 `["antigravity", "claude", "codex"]` 3개 플랫폼 모두에 반영된다.
    - 특정 플랫폼에 이미 플러그인으로 로드된 MCP라면 중복 방지를 위해 `targets`를 필요한 플랫폼으로 제한한다.
    - 사내 프록시/사설 CA 환경에서 HTTPS를 호출하는 Stdio MCP는 필요 시 `env`에 `NODE_EXTRA_CA_CERTS` 또는 `SSL_CERT_FILE`을 포함한다.
-2. **동기화 실행**
+2. **워크스페이스 묻기** — 매번 사용자에게 묻는다: 1) 전역만 2) 다른 경로, 3번부터 `~/.agents/sync-ai.json` 에 저장된 경로.
+3. **동기화 실행** — 에이전트는 터미널 입력을 못 받으므로 답에 맞는 옵션을 붙인다.
    ```bash
-   sync-ai
+   sync-ai --no-workspace          # 1
+   sync-ai --workspace <경로>      # 2·3
    ```
    *(PATH에 없으면 `python3 ~/.local/bin/sync-ai` 또는 플러그인 경로의 `scripts/sync-ai.py` 실행)*
-3. **검증 및 보고**
+4. **검증 및 보고**
    - 출력된 플랫폼별 MCP/스킬 반영 건수를 확인한다.
    - `~/.codex/config.toml`이 존재하면 TOML 파싱 오류 여부를 확인한다:
      ```bash

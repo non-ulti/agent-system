@@ -101,6 +101,7 @@ Claude CLI 입력창 아래에 브랜치 · 모델 · effort · 비용 / 컨텍�
 ```
 
 사용:
-- 터미널: `sync-ai` (또는 `sync-ai --workspace ~/my-workspace`)
+- 터미널: `sync-ai` — 워크스페이스를 매번 묻는다(1 전역만, 2 경로 입력, 3번부터 저장된 경로). `--workspace <경로>`·`--no-workspace`를 주면 묻지 않는다.
 - 채팅창: `/sync-ai` (또는 `/agent-system:sync-ai`)
-- 머신별 워크스페이스 목록은 `~/.agents/sync-ai.json`에 `{"workspaces": ["~/path/to/workspace"]}` 형태로 저장한다.
+- 저장된 워크스페이스 목록은 `~/.agents/sync-ai.json`에 `{"workspaces": ["~/path/to/workspace"]}` 형태로 둔다.
+- 워크스페이스 전용 스킬(`<워크스페이스>/.claude/skills/<이름>/`)은 `<워크스페이스>/.agents/skills/`에 링크된다(Antigravity·Codex용).

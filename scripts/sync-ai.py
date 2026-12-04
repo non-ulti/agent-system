@@ -3,7 +3,8 @@
 sync-ai: 공통 AI 설정 마스터(~/.agents/)의 MCP·스킬을
 Antigravity(Gemini), Claude Code, Codex(GPT)로 동기화합니다.
 
-로컬 머신별 워크스페이스 목록은 ~/.agents/sync-ai.json에 둘 수 있습니다:
+터미널에서 실행하면 워크스페이스를 매번 묻습니다(--workspace·--no-workspace 를 주면 묻지 않음).
+저장된 워크스페이스 목록은 ~/.agents/sync-ai.json에 둡니다:
   {
     "workspaces": ["~/path/to/workspace"]
   }
@@ -13,6 +14,7 @@ import argparse
 import json
 import re
 import shutil
+import sys
 from pathlib import Path
 
 HOME = Path.home()
@@ -38,9 +40,9 @@ MANAGED_START = "# >>> sync-ai managed MCP >>>"
 MANAGED_END = "# <<< sync-ai managed MCP <<<"
 
 
-def load_workspaces(cli_workspaces: list[str] | None = None) -> list[Path]:
+def load_workspaces(cli_workspaces: list[str] | None = None, include_saved: bool = True) -> list[Path]:
     raw: list[str] = []
-    if SYNC_CONFIG_PATH.exists():
+    if include_saved and SYNC_CONFIG_PATH.exists():
         try:
             cfg = json.loads(SYNC_CONFIG_PATH.read_text(encoding="utf-8"))
             raw.extend(cfg.get("workspaces", []))
@@ -53,10 +55,31 @@ def load_workspaces(cli_workspaces: list[str] | None = None) -> list[Path]:
     result = []
     for item in raw:
         p = Path(item).expanduser().resolve()
-        if p not in seen and p.is_dir():
+        # 홈은 <ws>/.agents/skills 가 전역 원본과 같아지므로 뺀다.
+        if p == HOME.resolve() or not p.is_dir():
+            print(f"[WARN] {p} 는 홈 폴더이거나 없는 폴더라 뺍니다.")
+            continue
+        if p not in seen:
             seen.add(p)
             result.append(p)
     return result
+
+
+def prompt_workspaces() -> list[Path]:
+    """터미널에서 실행할 때 동기화할 워크스페이스를 묻는다. 전역 동기화는 항상 실행한다."""
+    saved = load_workspaces()
+    print("동기화할 워크스페이스\n  1) 전역만\n  2) 다른 경로 입력")
+    for i, p in enumerate(saved, start=3):
+        print(f"  {i}) {p}")
+    default = "3" if saved else "1"
+    while True:
+        choice = input(f"번호 [{default}]: ").strip() or default
+        if choice == "1":
+            return []
+        if choice == "2":
+            return load_workspaces([input("경로: ").strip()], include_saved=False)
+        if choice.isdigit() and 3 <= int(choice) < 3 + len(saved):
+            return [saved[int(choice) - 3]]
 
 
 def clean_server_entry(entry: dict, for_tool: str) -> dict:
@@ -326,32 +349,54 @@ def sync_skills(workspaces: list[Path]):
     # 4. Workspace skills (<workspace>/.agents/skills/<name> — Antigravity & Codex 공용)
     for ws in workspaces:
         ws_claude_settings = ws / ".claude" / "settings.json"
-        if not ws_claude_settings.exists():
-            continue
         ws_skills_json = ws / ".agents" / "skills.json"
         if ws_skills_json.exists():
             ws_skills_json.unlink()
 
-        ws_settings = json.loads(ws_claude_settings.read_text(encoding="utf-8"))
+        ws_settings = {}
+        if ws_claude_settings.exists():
+            ws_settings = json.loads(ws_claude_settings.read_text(encoding="utf-8"))
         ws_enabled = {
             k: v for k, v in ws_settings.get("enabledPlugins", {}).items()
             if v and not user_enabled.get(k, False)
         }
         ws_skills = collect_plugin_skills(ws_enabled, installed, workspace=ws)
-        if ws_skills:
-            ws_skills_dir = ws / ".agents" / "skills"
+        # 워크스페이스 전용 스킬(<ws>/.claude/skills). 이름이 겹치면 플러그인 스킬보다 우선.
+        ws_direct_dir = ws / ".claude" / "skills"
+        if ws_direct_dir.is_dir():
+            for skill_md in sorted(ws_direct_dir.glob("*/SKILL.md")):
+                ws_skills[skill_md.parent.name] = skill_md.parent
+
+        ws_skills_dir = ws / ".agents" / "skills"
+        # 스킬이 다 없어져도 관리 목록이 있으면 남은 링크를 지우러 진행한다.
+        if ws_skills or (ws_skills_dir / ".sync-ai-managed.json").exists():
             w_count = sync_skill_symlinks(ws_skills_dir, ws_skills)
             print(f"[Workspace]   스킬 심볼릭 링크 {w_count}개 동기화 -> {ws_skills_dir}")
 
 
 def main():
     parser = argparse.ArgumentParser(description="Sync shared MCP & skills across Antigravity, Claude, and Codex.")
-    parser.add_argument("--workspace", action="append", help="추가로 동기화할 워크스페이스 경로 (여러 번 지정 가능)")
+    parser.add_argument("--workspace", action="append", help="동기화할 워크스페이스 경로 (여러 번 지정 가능, 주면 묻지 않음)")
+    parser.add_argument("--no-workspace", action="store_true", help="워크스페이스 없이 전역만 동기화 (주면 묻지 않음)")
     args = parser.parse_args()
 
+    if args.workspace and args.no_workspace:
+        parser.error("--workspace 와 --no-workspace 는 함께 쓸 수 없습니다.")
+    if args.no_workspace:
+        workspaces = []
+    elif args.workspace:
+        workspaces = load_workspaces(args.workspace, include_saved=False)
+    elif sys.stdin.isatty():
+        workspaces = prompt_workspaces()
+    else:
+        # 입력을 받을 수 없는 실행(에이전트)은 저장된 목록을 쓴다.
+        workspaces = load_workspaces()
+
+    print("워크스페이스:", ", ".join(str(w) for w in workspaces) or "없음(전역만)")
+    print()
     sync_mcp()
     print()
-    sync_skills(load_workspaces(args.workspace))
+    sync_skills(workspaces)
 
 
 if __name__ == "__main__":
