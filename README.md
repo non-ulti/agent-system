@@ -101,8 +101,7 @@ Claude CLI 입력창 아래에 브랜치 · 모델 · effort · 비용 / 컨텍�
 ```
 
 사용:
-- 터미널: `sync-ai` — 동기화할 워크스페이스를 매번 묻는다(1 전역만, 2 다른 경로 입력, 3번부터 저장된 경로). `--workspace ~/my-workspace`·`--no-workspace`를 주면 묻지 않는다.
-- 채팅창: `/sync-ai` (또는 `/agent-system:sync-ai`) — 에이전트가 같은 선택지로 묻고 옵션을 붙여 실행한다.
-- 저장된 워크스페이스 목록은 `~/.agents/sync-ai.json`에 `{"workspaces": ["~/path/to/workspace"]}` 형태로 둔다. 2번에서 입력한 경로를 저장할 수 있다.
-- 워크스페이스 전용 스킬은 `<워크스페이스>/.claude/skills/<이름>/SKILL.md`에 둔다. Claude Code는 이 폴더를 직접 읽고, sync-ai는 `<워크스페이스>/.agents/skills/`에 Antigravity·Codex용 링크를 만든다.
-- 홈 폴더(`~`)는 워크스페이스로 쓰지 않는다. 전역 동기화가 이미 다루고, 워크스페이스로 쓰면 전역 원본 `~/.agents/skills`에 링크가 생긴다.
+- 터미널: `sync-ai` — 워크스페이스를 매번 묻는다(1 전역만, 2 경로 입력, 3번부터 저장된 경로). `--workspace <경로>`·`--no-workspace`를 주면 묻지 않는다.
+- 채팅창: `/sync-ai` (또는 `/agent-system:sync-ai`)
+- 저장된 워크스페이스 목록은 `~/.agents/sync-ai.json`에 `{"workspaces": ["~/path/to/workspace"]}` 형태로 둔다.
+- 워크스페이스 전용 스킬(`<워크스페이스>/.claude/skills/<이름>/`)은 `<워크스페이스>/.agents/skills/`에 링크된다(Antigravity·Codex용).
