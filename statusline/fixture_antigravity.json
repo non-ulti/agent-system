@@ -1,0 +1,57 @@
+{
+ "cwd": "/tmp/demo",
+ "session_id": "74eb0746-4aa1-4fe9-b226-2f4e57b0d5a5",
+ "conversation_id": "74eb0746-4aa1-4fe9-b226-2f4e57b0d5a5",
+ "conversation_title": "Korean Greeting Response",
+ "transcript_path": "",
+ "model": {
+  "id": "Gemini Neon (High)",
+  "display_name": "Gemini Neon (High)",
+  "effort": "high"
+ },
+ "workspace": {
+  "current_dir": "/tmp/demo",
+  "project_dir": "/tmp/demo"
+ },
+ "version": "1.6.1",
+ "context_window": {
+  "total_input_tokens": 20112,
+  "total_output_tokens": 83,
+  "context_window_size": 1048576,
+  "used_percentage": 3.9281249999999996,
+  "remaining_percentage": 96.071875,
+  "current_usage": {
+   "input_tokens": 14447,
+   "output_tokens": 83,
+   "cache_creation_input_tokens": 0,
+   "cache_read_input_tokens": 0
+  }
+ },
+ "exceeds_200k_tokens": false,
+ "product": "antigravity",
+ "quota": {
+  "3p-5h": {
+   "remaining_fraction": 1
+  },
+  "3p-weekly": {
+   "remaining_fraction": 1
+  },
+  "gemini-5h": {
+   "remaining_fraction": 0.9457654,
+   "reset_time": "2026-12-19T12:45:36Z",
+   "reset_in_seconds": 14681
+  },
+  "gemini-weekly": {
+   "remaining_fraction": 0.45813087,
+   "reset_time": "2026-12-19T22:45:38Z",
+   "reset_in_seconds": 50683
+  }
+ },
+ "agent_state": "idle",
+ "cycle_mode": "auto",
+ "sandbox": {
+  "enabled": false
+ },
+ "plan_tier": "Google AI Pro",
+ "terminal_width": 118
+}

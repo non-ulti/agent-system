@@ -13,9 +13,13 @@ if [ -d "$CLAUDE_DIR/agent-system" ] && [ ! -e "$AGENT_SYSTEM_DIR" ]; then
 fi
 
 mkdir -p "$AGENT_SYSTEM_DIR/bin" "$AGENT_SYSTEM_DIR/handoffs" "$AGENT_SYSTEM_DIR/wiki"
-chmod +x "$SCRIPT_DIR/scripts/handoff-index.sh" "$SCRIPT_DIR/scripts/wiki-index.sh"
-ln -sf "$SCRIPT_DIR/scripts/handoff-index.sh" "$AGENT_SYSTEM_DIR/bin/handoff-index.sh"
-ln -sf "$SCRIPT_DIR/scripts/wiki-index.sh" "$AGENT_SYSTEM_DIR/bin/wiki-index.sh"
+# 심링크가 아니라 복사: 저장소 브랜치 전환이나 플러그인 캐시(버전별 폴더) 정리에도
+# 어느 폴더에서 시작한 세션이든 깨지지 않게 한다. 새 버전은 setup.sh를 다시 돌릴 때 반영.
+for tool in handoff-index.sh wiki-index.sh; do
+  rm -f "$AGENT_SYSTEM_DIR/bin/$tool"   # 예전 심링크가 있으면 링크만 지운다(원본은 그대로)
+  cp "$SCRIPT_DIR/scripts/$tool" "$AGENT_SYSTEM_DIR/bin/$tool"
+  chmod +x "$AGENT_SYSTEM_DIR/bin/$tool"
+done
 
 echo "✓ agent-system 공통 환경 설정 완료!"
 echo "  핸드오프 저장소: $AGENT_SYSTEM_DIR/handoffs"

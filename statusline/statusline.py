@@ -1,7 +1,16 @@
 #!/usr/bin/env python3
-"""agent-system custom statusLine renderer (stdlib only)."""
+"""agent-system custom statusLine renderer (stdlib only).
+
+Claude Code와 Antigravity CLI(agy)가 같은 스크립트를 쓴다. 둘 다 stdin으로
+JSON을 넘기는데 형식이 조금 달라서 필드를 골라 읽는다:
+- 한도: Claude는 rate_limits(five_hour/seven_day), agy는 quota(gemini-5h/gemini-weekly/3p-*)
+- 비용: Claude는 cost.total_cost_usd, agy는 cost.total_usd
+- effort: Claude는 effort.level, agy는 model.effort (display_name 끝에 "(High)"가 붙어 옴)
+"""
 
 import json
+import os
+import re
 import subprocess
 import sys
 import time
@@ -31,6 +40,20 @@ SEP = f"{DIM} · {RESET}"
 # rate_limits 창 키 -> (표시 이름, 막대 칸 수). 5시간 창과 7일(주간) 창.
 # 막대 칸 수 0 이면 막대 없이 `이름(N% · 남은시간 left)` 텍스트로 표시한다.
 RATE_LIMIT_WINDOWS = (("five_hour", "usage", 0), ("seven_day", "week", WEEK_BAR_WIDTH))
+# agy quota 묶음 키 -> 같은 형식. 여기 없는 키는 표시하지 않는다.
+QUOTA_WINDOWS = (("gemini-5h", "usage", 0), ("gemini-weekly", "week", WEEK_BAR_WIDTH),
+                 ("3p-5h", "3p-5h", 0), ("3p-weekly", "3p", WEEK_BAR_WIDTH))
+
+# --- 모델별 주간 한도 (예: Fable 전용) ---
+# Claude Code가 statusLine에 넘기는 rate_limits에는 모델별 주간 한도가 없어서,
+# /usage 화면이 쓰는 사용량 API를 직접 조회한다. 문서화되지 않은 API라 응답이
+# 바뀌면 조용히 빠지고(표시 안 함) 나머지 상태바는 그대로 나온다.
+USAGE_URL = "https://api.anthropic.com/api/oauth/usage"
+USAGE_CACHE_PATH = os.path.expanduser("~/.claude/cache/agent-system-usage.json")
+USAGE_CACHE_TTL_SECS = 60   # 이 시간 안에는 캐시만 읽고 API를 부르지 않는다 (실패도 캐시)
+USAGE_TIMEOUT_SECS = 2      # 상태바가 멈추지 않도록 짧게
+KEYCHAIN_SERVICE = "Claude Code-credentials"           # macOS
+CREDENTIALS_FILE = os.path.expanduser("~/.claude/.credentials.json")  # Linux 등
 
 
 def format_tokens(n):
@@ -48,11 +71,20 @@ def format_tokens(n):
 
 
 def format_reset(resets_at):
-    """resets_at(epoch 초) -> 남은 시간 축약 문자열. None/과거 -> None."""
+    """resets_at(epoch 초) -> 남은 시간 축약 문자열. None/숫자 아님 -> None."""
     if resets_at is None:
         return None
     try:
         remaining = int(resets_at) - int(time.time())
+    except (TypeError, ValueError):
+        return None
+    return format_duration(remaining)
+
+
+def format_duration(remaining):
+    """남은 초 -> 축약 문자열. 0 이하 -> 'now'. 숫자가 아니면 None."""
+    try:
+        remaining = int(remaining)
     except (TypeError, ValueError):
         return None
     if remaining <= 0:
@@ -99,7 +131,8 @@ def make_bar(pct, width=BAR_WIDTH):
 
 
 def branch_from_worktree(data):
-    return (data.get("workspace") or {}).get("git_worktree")
+    ws = data.get("workspace")
+    return ws.get("git_worktree") if isinstance(ws, dict) else None
 
 
 def branch_from_git(cwd):
@@ -120,13 +153,176 @@ def resolve_branch(data):
     return branch_from_worktree(data) or branch_from_git(data.get("cwd"))
 
 
+def resolve_model_and_effort(data):
+    """(모델 표시명, effort). agy는 display_name 끝에 '(High)'처럼 effort가 붙어
+    오므로 effort와 같으면 떼어 내 중복을 피한다."""
+    model = data.get("model")
+    if not isinstance(model, dict):
+        return None, None
+    name = model.get("display_name") or model.get("id")
+    effort = model.get("effort")
+    if not effort and isinstance(data.get("effort"), dict):
+        effort = data["effort"].get("level")
+    if name and effort:
+        stripped = re.sub(r"\s*\(" + re.escape(str(effort)) + r"\)\s*$", "",
+                          str(name), flags=re.IGNORECASE).strip()
+        name = stripped or name
+    return (str(name) if name else None), (str(effort) if effort else None)
+
+
+def resolve_cost(data):
+    cost = data.get("cost")
+    if not isinstance(cost, dict):
+        return None
+    val = cost.get("total_cost_usd")
+    if val is None:
+        val = cost.get("total_usd")
+    return float(val) if isinstance(val, (int, float)) else None
+
+
+def quota_windows(quota, model_name):
+    """agy quota -> [(표시 이름, 사용 %, 남은 시간 문자열, 막대 칸 수)], QUOTA_WINDOWS 순서.
+    Gemini 모델을 쓰는 중이면 한 번도 안 쓴(100% 남은) 3p-* 묶음은 줄 길이를 위해 생략한다."""
+    if not isinstance(quota, dict):
+        return []
+    gemini = not model_name or "gemini" in model_name.lower()
+    out = []
+    for key, name, width in QUOTA_WINDOWS:
+        info = quota.get(key)
+        if not isinstance(info, dict) or info.get("disabled"):
+            continue
+        rem = info.get("remaining_fraction")
+        if not isinstance(rem, (int, float)):
+            continue
+        if gemini and key.startswith("3p-") and rem >= 1.0:
+            continue
+        used = max(0.0, min(100.0, (1.0 - float(rem)) * 100.0))
+        out.append((name, used, format_duration(info.get("reset_in_seconds")), width))
+    return out
+
+
+def parse_iso_epoch(value):
+    """ISO-8601 문자열 -> epoch 초. 실패 시 None."""
+    if not value:
+        return None
+    from datetime import datetime  # 사용량 조회 때만 필요 — 매 갱신마다 불러오지 않는다
+    try:
+        return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
+    except (TypeError, ValueError):
+        return None
+
+
+def extract_scoped_limits(usage):
+    """사용량 API 응답 -> [{"name", "percent", "resets_at"}]. limits[] 중
+    kind == "weekly_scoped"(모델별 주간 한도)만 고른다. 형식이 다르면 []."""
+    out = []
+    if not isinstance(usage, dict):
+        return out
+    for item in usage.get("limits") or []:
+        if not isinstance(item, dict) or item.get("kind") != "weekly_scoped":
+            continue
+        pct = item.get("percent")
+        if not isinstance(pct, (int, float)):
+            continue
+        scope = item.get("scope") or {}
+        model = scope.get("model") if isinstance(scope, dict) else None
+        name = (model or {}).get("display_name") or item.get("scope_key")
+        if not name:
+            continue
+        out.append({"name": str(name), "percent": pct,
+                    "resets_at": parse_iso_epoch(item.get("resets_at"))})
+    return out
+
+
+def read_oauth_token():
+    """Claude Code 로그인 토큰. macOS는 키체인, 그 외는 credentials 파일.
+    만료됐거나 없으면 None (갱신은 Claude Code에 맡긴다)."""
+    raw = None
+    if sys.platform == "darwin":
+        try:
+            raw = subprocess.run(
+                ["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                capture_output=True, text=True, timeout=USAGE_TIMEOUT_SECS,
+            ).stdout.strip()
+        except Exception:
+            raw = None
+    if not raw:
+        try:
+            with open(CREDENTIALS_FILE) as f:
+                raw = f.read()
+        except OSError:
+            return None
+    try:
+        oauth = json.loads(raw).get("claudeAiOauth") or {}
+    except (ValueError, AttributeError):
+        return None
+    expires_ms = oauth.get("expiresAt")
+    if isinstance(expires_ms, (int, float)) and expires_ms / 1000 <= time.time():
+        return None
+    return oauth.get("accessToken") or None
+
+
+def fetch_usage(token):
+    import urllib.request  # 불러오는 데 ~20ms: 60초에 한 번인 조회 때만 불러온다
+    req = urllib.request.Request(USAGE_URL, headers={
+        "Authorization": "Bearer " + token,
+        "anthropic-beta": "oauth-2025-04-20",
+        "User-Agent": "agent-system-statusline",
+    })
+    with urllib.request.urlopen(req, timeout=USAGE_TIMEOUT_SECS) as r:
+        return json.load(r)
+
+
+def _read_cache(path):
+    try:
+        with open(path) as f:
+            cache = json.load(f)
+        return cache if isinstance(cache, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_cache(path, cache):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(cache, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def load_scoped_limits(path=USAGE_CACHE_PATH, now=None,
+                       token_reader=read_oauth_token, fetcher=fetch_usage):
+    """캐시가 TTL 안이면 캐시를, 아니면 API를 조회해 캐시한다. 조회에 실패하면
+    직전 값을 유지한 채 시각만 갱신해서 TTL 동안 재시도하지 않는다.
+    리셋 시각이 지난 항목은 버린다. 토큰은 캐시에 쓰지 않는다."""
+    now = time.time() if now is None else now
+    cache = _read_cache(path)
+    limits = cache.get("limits") if isinstance(cache.get("limits"), list) else []
+    fetched_at = cache.get("fetched_at")
+    if not isinstance(fetched_at, (int, float)) or now - fetched_at >= USAGE_CACHE_TTL_SECS:
+        try:
+            token = token_reader()
+            if token:
+                limits = extract_scoped_limits(fetcher(token))
+        except Exception:
+            pass
+        _write_cache(path, {"fetched_at": now, "limits": limits})
+    return [l for l in limits if isinstance(l, dict)
+            and not (isinstance(l.get("resets_at"), (int, float)) and l["resets_at"] <= now)]
+
+
 def _c(color, text):
     return f"{color}{text}{RESET}"
 
 
-def render(data):
+def render(data, scoped_limits=None):
     """파싱된 dict -> 최대 2줄 문자열. 사용 가능한 칸만 ` · `로 잇고,
-    빈 줄은 만들지 않는다."""
+    빈 줄은 만들지 않는다. scoped_limits는 load_scoped_limits() 결과
+    (모델별 주간 한도)로, 주간 막대 뒤에 같은 모양으로 붙인다."""
     if not isinstance(data, dict):
         data = {}
 
@@ -136,13 +332,12 @@ def render(data):
     branch = resolve_branch(data)
     if branch:
         seg1.append(_c(BR_COLOR, branch))
-    model = (data.get("model") or {}).get("display_name")
+    model, effort = resolve_model_and_effort(data)
     if model:
         seg1.append(_c(MODEL_COLOR, model))
-    effort = (data.get("effort") or {}).get("level")
     if effort:
         seg1.append(_c(EFFORT_COLOR, effort))
-    cost = (data.get("cost") or {}).get("total_cost_usd")
+    cost = resolve_cost(data)
     if cost is not None:
         seg1.append(_c(COST_COLOR, f"${cost:.3f}"))
     if cw:  # context_window 키가 있으면 토큰 표시 (값 없으면 — 로)
@@ -160,12 +355,25 @@ def render(data):
             f"{_c(pick_color(pct), str(round(pct)) + '%')}{size_str}"
         )
     rate_limits = data.get("rate_limits") or {}
+    windows = []  # (표시 이름, 사용 %, 남은 시간, 막대 칸 수)
     for key, name, width in RATE_LIMIT_WINDOWS:
         window = rate_limits.get(key) or {}
         rl = window.get("used_percentage")
         if rl is None:
             continue
-        reset = format_reset(window.get("resets_at"))
+        windows.append((name, rl, format_reset(window.get("resets_at")), width))
+    windows += quota_windows(data.get("quota"), model)
+    # 모델별 주간 한도: 리셋 시각이 주간(전체)과 같으면 줄 길이를 위해 남은 시간 생략
+    week_reset = (rate_limits.get("seven_day") or {}).get("resets_at")
+    for lim in scoped_limits or []:
+        if lim.get("percent") is None:
+            continue
+        resets_at = lim.get("resets_at")
+        same = (isinstance(week_reset, (int, float)) and isinstance(resets_at, (int, float))
+                and abs(week_reset - resets_at) < 120)
+        windows.append((str(lim.get("name", "")).lower(), lim["percent"],
+                        None if same else format_reset(resets_at), WEEK_BAR_WIDTH))
+    for name, rl, reset, width in windows:
         if width:
             reset_str = f" {_c(DIM, '(' + reset + ' left)')}" if reset else ""
             seg2.append(
@@ -192,8 +400,17 @@ def main():
             data = json.loads(raw)
     except Exception:
         data = {}
+    scoped = []
+    # rate_limits가 있을 때(= claude.ai 구독 로그인)만 사용량 API를 조회한다.
+    # AGENT_SYSTEM_STATUSLINE_NO_USAGE=1 이면 조회하지 않는다(테스트·끄기용).
+    if (isinstance(data, dict) and data.get("rate_limits")
+            and os.environ.get("AGENT_SYSTEM_STATUSLINE_NO_USAGE") != "1"):
+        try:
+            scoped = load_scoped_limits()
+        except Exception:
+            scoped = []
     try:
-        out = render(data)
+        out = render(data, scoped)
     except Exception:
         out = ""
         if isinstance(data, dict):

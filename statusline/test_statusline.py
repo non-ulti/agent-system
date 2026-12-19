@@ -140,12 +140,141 @@ class TestStatusline(unittest.TestCase):
     def test_render_empty_data(self):
         self.assertEqual(sl.render({}), "")
 
+    # --- 모델별 주간 한도 (사용량 API) ---
+    USAGE = {
+        "limits": [
+            {"kind": "session", "percent": 3, "resets_at": "2026-12-19T12:10:00+00:00"},
+            # scope_key가 있어도 weekly_scoped가 아니면 고르지 않아야 한다
+            {"kind": "weekly_all", "percent": 0, "scope_key": "all",
+             "resets_at": "2026-12-22T06:00:00+00:00"},
+            {"kind": "weekly_scoped", "percent": 1, "scope_key": "fable",
+             "resets_at": "2026-12-22T06:00:00+00:00",
+             "scope": {"model": {"id": None, "display_name": "Fable"}}},
+        ],
+    }
+
+    def test_extract_scoped_limits(self):
+        self.assertEqual(sl.extract_scoped_limits(self.USAGE), [
+            {"name": "Fable", "percent": 1, "resets_at": 1797919200},
+        ])
+
+    def test_extract_scoped_limits_scope_key_fallback(self):
+        usage = {"limits": [{"kind": "weekly_scoped", "percent": 5, "scope_key": "sonnet"}]}
+        self.assertEqual(sl.extract_scoped_limits(usage),
+                         [{"name": "sonnet", "percent": 5, "resets_at": None}])
+
+    def test_extract_scoped_limits_bad_shapes(self):
+        for bad in (None, [], "x", {}, {"limits": None}, {"limits": ["x", {"kind": "weekly_scoped"}]}):
+            self.assertEqual(sl.extract_scoped_limits(bad), [])
+
+    def _load(self, path, now, fetcher, token="tok"):
+        return sl.load_scoped_limits(path=path, now=now,
+                                     token_reader=lambda: token, fetcher=fetcher)
+
+    def test_load_scoped_limits_caches_within_ttl(self):
+        calls = []
+
+        def fetcher(tok):
+            calls.append(tok)
+            return self.USAGE
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "usage.json")
+            now = 1797000000
+            first = self._load(path, now, fetcher)
+            second = self._load(path, now + 30, fetcher)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(first, second)
+            self.assertEqual(first[0]["name"], "Fable")
+            self._load(path, now + sl.USAGE_CACHE_TTL_SECS, fetcher)
+            self.assertEqual(len(calls), 2)
+            with open(path) as f:
+                self.assertNotIn("tok", f.read())  # 토큰은 캐시에 남기지 않는다
+
+    def test_load_scoped_limits_failure_keeps_previous(self):
+        def boom(tok):
+            raise OSError("network down")
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "usage.json")
+            now = 1797000000
+            self._load(path, now, lambda t: self.USAGE)
+            kept = self._load(path, now + 120, boom)
+            self.assertEqual(kept[0]["name"], "Fable")
+
+    def test_load_scoped_limits_no_token(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "usage.json")
+            self.assertEqual(self._load(path, 1797000000, lambda t: self.USAGE, token=None), [])
+
+    def test_load_scoped_limits_drops_expired(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "usage.json")
+            self.assertEqual(self._load(path, 1797919200, lambda t: self.USAGE), [])
+
+    def test_render_scoped_same_reset_omits_left(self):
+        now = int(sl.time.time())
+        reset = now + 3 * 86400 + 4 * 3600 + 120
+        data = {"rate_limits": {"seven_day": {"used_percentage": 41.2, "resets_at": reset}}}
+        scoped = [{"name": "Fable", "percent": 1, "resets_at": reset + 30}]
+        self.assertEqual(strip(sl.render(data, scoped)),
+                         "week ████░░░░░░ 41% (3d4h left) · fable ░░░░░░░░░░ 1%")
+
+    def test_render_scoped_different_reset(self):
+        now = int(sl.time.time())
+        data = {"rate_limits": {"seven_day": {"used_percentage": 10, "resets_at": now + 86400 * 5}}}
+        scoped = [{"name": "Fable", "percent": 62, "resets_at": now + 2 * 3600 + 610}]
+        out = sl.render(data, scoped)
+        self.assertTrue(strip(out).endswith("fable ██████░░░░ 62% (2h10m left)"))
+        self.assertIn(sl.ORANGE, out)
+
+    # --- Antigravity CLI (agy) 입력: 실제로 받은 JSON (fixture_antigravity.json) ---
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                           "fixture_antigravity.json")) as _f:
+        AGY = json.load(_f)
+
+    def test_render_antigravity_fixture(self):
+        self.assertEqual(strip(sl.render(self.AGY)).split("\n"), [
+            "Gemini Neon · high · ↑20.1k ↓83",
+            "ctx █░░░░░░░░░░░░░░░░░░░ 4% / 1M · usage(5% · 4h04m left) · week █████░░░░░ 54% (14h04m left)",
+        ])
+
+    def test_model_effort_suffix_only_stripped_when_matching(self):
+        self.assertEqual(sl.resolve_model_and_effort(
+            {"model": {"display_name": "Gemini Neon (High)", "effort": "high"}}), ("Gemini Neon", "high"))
+        self.assertEqual(sl.resolve_model_and_effort(
+            {"model": {"display_name": "Foo (Beta)", "effort": "low"}}), ("Foo (Beta)", "low"))
+        self.assertEqual(sl.resolve_model_and_effort(
+            {"model": {"display_name": "Opus"}, "effort": {"level": "max"}}), ("Opus", "max"))
+        self.assertEqual(sl.resolve_model_and_effort({}), (None, None))
+
+    def test_resolve_cost_both_keys(self):
+        self.assertEqual(sl.resolve_cost({"cost": {"total_cost_usd": 0.5}}), 0.5)
+        self.assertEqual(sl.resolve_cost({"cost": {"total_usd": 1}}), 1.0)
+        self.assertIsNone(sl.resolve_cost({"cost": {}}))
+
+    def test_quota_shows_3p_when_used_or_non_gemini(self):
+        quota = {"unknown-bucket": {"remaining_fraction": 0.1},  # 모르는 키는 표시 안 함
+                 "3p-weekly": {"remaining_fraction": 0.8, "reset_in_seconds": 7200},
+                 "3p-5h": {"remaining_fraction": 1},
+                 "gemini-weekly": {"remaining_fraction": 0.5}}
+        names = [w[0] for w in sl.quota_windows(quota, "Gemini Neon")]
+        self.assertEqual(names, ["week", "3p"])  # 쓴 3p만, 주간 다음 순서
+        names = [w[0] for w in sl.quota_windows(quota, "Claude Sonnet")]
+        self.assertEqual(names, ["week", "3p-5h", "3p"])
+
+    def test_quota_bad_shapes(self):
+        for bad in (None, [], {"x": None}, {"x": {"remaining_fraction": "?"}},
+                    {"gemini-5h": {"remaining_fraction": 0.1, "disabled": True}}):
+            self.assertEqual(sl.quota_windows(bad, None), [])
+
     SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "statusline.py")
 
     def _run(self, stdin_text):
         return subprocess.run(
             [sys.executable, self.SCRIPT],
             input=stdin_text, capture_output=True, text=True,
+            env={**os.environ, "AGENT_SYSTEM_STATUSLINE_NO_USAGE": "1"},  # 실제 API 호출 금지
         )
 
     def test_main_valid_json(self):
