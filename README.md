@@ -10,7 +10,7 @@
 - **load-context** — 저장된 핸드오프를 현재 repo 상태와 대조해 브리핑. `놓치면 안 되는 것`은 요약 없이 그대로 전하고, 작업 중 압축되면 핸드오프를 다시 읽는다
 - **wiki** — 위치 기반 LLM Wiki 지식베이스. 위키 하나가 적용 범위 하나다: repo 전용은 `<repo>/docs/wiki`, 여러 repo 공통은 상위 폴더의 `docs/wiki`, 어디서나 쓰는 지식은 `~/.agent-system/wiki`이고, 위키 바로 아래가 카테고리 폴더다. 조회할 때는 현재 위치에서 위로 올라가며 만나는 위키를 가까운 순으로 모두 보고 전역 위키를 본다. `wiki-index.sh`를 통해 `wiki.tsv` 색인·`index.md` 목차·`log.md` 변경 이력을 일관되게 유지하며 아키텍처·도메인·트러블슈팅 지식을 누적·조회·점검(lint)한다. 위키는 `init`으로 만들고, git에서 뺀 위키가 들어오지 않는 작업 폴더(예: git worktree)는 `link`로 연결한다(위키는 기본으로 이 기기에서만 git 무시(local)되고, `--ignore shared`로 팀 전체 무시, `--ignore none`으로 커밋할 수 있다)
 - **sync-ai** — 공통 마스터(`~/.agents/mcp.json`, `~/.agents/skills/`)와 Claude 플러그인 스킬을 Antigravity(Gemini) · Claude Code · Codex(GPT) 3개 플랫폼에 동기화
-- **/agent-system:setup-statusline** (커맨드) — Claude CLI 입력창 아래에 브랜치·토큰·비용을 표시하는 커스텀 상태바. Claude Code 전용이라 스킬이 아닌 `commands/`에 두며, Codex·Antigravity에서는 로드되지 않는다
+- **setup-statusline** (스킬) — 입력창 아래 커스텀 상태바(브랜치·모델·토큰·비용·컨텍스트·한도)를 Claude Code·Antigravity·Codex 중 설치된 도구에 한 번에 설치
 
 스킬은 슬래시 커맨드(`/agent-system:save-context` 등) 또는 자연어("컨텍스트 저장해줘", "이어서 하자")로 자유롭게 호출됩니다.
 
@@ -80,16 +80,27 @@ claude plugin install agent-system@agent-system
 
 ## statusLine (커스텀 상태바)
 
-Claude CLI 입력창 아래에 브랜치 · 모델 · effort · 비용 / 컨텍스트막대 · 토큰 · 레이트리밋을 표시하는 상태바.
+입력창 아래에 브랜치 · 모델 · effort · 비용 / 컨텍스트막대 · 토큰 · 한도를 표시하는 2줄 상태바.
 
 설치 (머신당 1회) — 둘 중 하나:
 
-- **플러그인으로 쓰는 경우 (권장):** Claude Code에서 `/agent-system:setup-statusline`
+- **플러그인으로 쓰는 경우 (권장):** 아무 CLI에서 `setup-statusline` 스킬 실행 (Claude Code는 `/agent-system:setup-statusline`)
 - **repo에서 직접:** `./setup-statusline.sh`
 
-- `statusline/statusline.py`를 `~/.claude/statusline.py`로 심링크하고,
-  `~/.claude/settings.json`에 `statusLine` 키만 머지한다(기존 설정은 `~/.claude/backups/`에 백업).
+어느 CLI에서 실행하든 설치된 도구 전부에 설치한다(바꾸는 파일은 각 도구의 `backups/`에 먼저 백업). 스크립트는 먼저 고정 위치 `~/.agent-system/statusline/statusline.py`에 **복사**하고 각 도구는 그 복사본을 가리킨다 — 저장소 브랜치 전환·폴더 이동·플러그인 캐시 정리에도 깨지지 않으며, 새 버전은 설치를 다시 실행할 때 반영된다:
+
+| 도구 | 설치 내용 |
+|---|---|
+| Claude Code | `~/.claude/statusline.py` → 고정 복사본 심링크, `~/.claude/settings.json`의 `statusLine` |
+| Antigravity | `~/.gemini/antigravity-cli/statusline.py` → 같은 고정 복사본 심링크, 그 폴더 `settings.json`의 `statusLine` |
+| Codex | `~/.codex/config.toml`의 `[tui] status_line`에 내장 항목 목록 — 사용자 스크립트를 실행하지 않아 모양은 다름 |
+
+- 스크립트 하나가 Claude(`rate_limits`)와 Antigravity(`quota`) 입력 형식을 모두 처리한다. 형식 예시는 `statusline/fixture_antigravity.json`.
 - 시스템 `python3`만 사용(외부 의존성 없음). 새 세션/재시작에서 반영된다.
+- **모델별 주간 한도**(Claude만, 예: `fable ░░░ 1%`): statusLine 입력에는 없어서 `/usage`가 쓰는 사용량 API(`/api/oauth/usage`, 문서화 안 됨)를
+  Claude 로그인 토큰(macOS 키체인 / `~/.claude/.credentials.json`)으로 직접 조회해 `limits[]`의 `weekly_scoped` 항목을 표시한다.
+  60초 캐시(`~/.claude/cache/agent-system-usage.json`, 토큰은 저장 안 함), 실패하면 이 항목만 빠진다.
+  끄려면 `AGENT_SYSTEM_STATUSLINE_NO_USAGE=1`.
 
 ## sync-ai (멀티 AI 설정 동기화)
 
