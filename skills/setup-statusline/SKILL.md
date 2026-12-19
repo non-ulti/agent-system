@@ -17,7 +17,7 @@ description: Use when the user wants to install, reinstall, or update the agent-
 
 ## 절차
 
-1. 스크립트 위치를 정한다. **이 SKILL.md가 있는 폴더에서 두 단계 위**(`<이 스킬 폴더>/../../setup-statusline.sh`)가 플러그인 루트다. 그 경로를 `SCRIPT_PATH`로 쓴다. 스킬 폴더를 알 수 없을 때만 아래 순서로 찾는다:
+1. 스크립트 위치를 정한다. **이 SKILL.md가 있는 폴더에서 두 단계 위**(`<이 스킬 폴더>/../../setup-statusline.sh`)가 플러그인 루트다. 그 경로에 파일이 있으면 `SCRIPT_PATH`로 쓴다. 스킬 폴더를 알 수 없거나 그 경로에 파일이 없으면(스킬이 바로가기로 연결된 경우 등) 아래 순서로 찾는다:
    ```bash
    SCRIPT_PATH="${CLAUDE_PLUGIN_ROOT:+$CLAUDE_PLUGIN_ROOT/setup-statusline.sh}"
    # 도구별 플러그인 사본: 각 캐시에서 가장 높은 버전 (옛 버전 캐시가 여러 개 남아 있을 수 있다)
@@ -32,4 +32,4 @@ description: Use when the user wants to install, reinstall, or update the agent-
 3. 스크립트 출력(도구별 심링크 경로 · 설정 경로 · 건너뛴 도구)을 사용자에게 그대로 전한다.
 4. 마지막에 안내한다: **"각 도구의 새 세션 또는 재시작 후 입력창 아래에 상태바가 나타납니다."**
 
-스크립트가 0이 아닌 코드로 종료하거나 `! Codex:` 같은 경고를 내면 출력을 보여주고 원인을 설명한다. 그 외 다른 작업은 하지 않는다.
+스크립트가 0이 아닌 코드로 종료하면(`! <도구>: …` 줄이 그 도구를 건너뛴 이유다 — 예: 설정 파일을 읽을 수 없음) 출력을 보여주고 원인을 설명한다. 나머지 도구는 설치된 상태다. 그 외 다른 작업은 하지 않는다.

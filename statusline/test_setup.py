@@ -3,8 +3,12 @@ import os
 import subprocess
 import sys
 import tempfile
-import tomllib
 import unittest
+
+try:
+    import tomllib
+except ImportError:  # Python 3.11 미만(macOS 기본 3.9): Codex TOML 검증 테스트만 건너뛴다
+    tomllib = None
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETUP = os.path.join(REPO, "setup-statusline.sh")
@@ -112,21 +116,51 @@ class TestSetup(unittest.TestCase):
             self.assertEqual(r.returncode, 0, r.stderr)
             dest = os.path.join(home, ".gemini", "antigravity-cli", "statusline.py")
             self.assertStable(home, dest)
-            self.assertFalse(any(b.startswith("statusline.py.bak.") for b in
-                                 os.listdir(os.path.join(home, ".gemini", "antigravity-cli", "backups"))))
+            # 백업할 것이 없었으므로 backups 폴더 자체가 생기지 않는다
+            self.assertFalse(os.path.exists(os.path.join(home, ".gemini", "antigravity-cli", "backups")))
 
     # --- Codex ---
-    def _codex(self, home, text):
+    def test_broken_settings_json_left_untouched(self):
+        """주석·문법 오류로 못 읽는 settings.json은 덮어쓰지 않고, 그 도구는 건너뛴다."""
+        with tempfile.TemporaryDirectory() as home:
+            cdir = os.path.join(home, ".claude")
+            os.makedirs(cdir)
+            broken = '{"permissions": {"allow": ["x"]},  // 주석\n "theme": "dark"}\n'
+            with open(os.path.join(cdir, "settings.json"), "w") as f:
+                f.write(broken)
+            r = self._run(home)
+            self.assertEqual(r.returncode, 1)
+            self.assertIn("Claude Code", r.stderr)
+            with open(os.path.join(cdir, "settings.json")) as f:
+                self.assertEqual(f.read(), broken)
+            self.assertFalse(os.path.lexists(os.path.join(cdir, "statusline.py")))
+
+    def test_rerun_makes_no_new_backups(self):
+        with tempfile.TemporaryDirectory() as home:
+            for d in (".claude", ".codex", os.path.join(".gemini", "antigravity-cli")):
+                os.makedirs(os.path.join(home, d))
+                with open(os.path.join(home, d, "settings.json" if d != ".codex" else "config.toml"), "w") as f:
+                    f.write("{}" if d != ".codex" else "")
+            self.assertEqual(self._run(home).returncode, 0)
+            snap = lambda: {d: sorted(os.listdir(os.path.join(home, d, "backups")))
+                            for d in (".claude", ".codex", os.path.join(".gemini", "antigravity-cli"))}
+            before = snap()
+            r = self._run(home)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(snap(), before)
+
+    def _codex(self, home, text, rc=0):
         cdir = os.path.join(home, ".codex")
         os.makedirs(cdir)
         if text is not None:
             with open(os.path.join(cdir, "config.toml"), "w") as f:
                 f.write(text)
         r = self._run(home)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, rc, r.stderr)
         with open(os.path.join(cdir, "config.toml")) as f:
             return f.read(), r
 
+    @unittest.skipUnless(tomllib, "tomllib 없음 (Python < 3.11)")
     def test_codex_adds_to_existing_tui_table(self):
         with tempfile.TemporaryDirectory() as home:
             text, _ = self._codex(home, 'model = "x"\n\n[tui]\nfullscreen_transcript = true\n\n[projects."/a"]\ntrust_level = "trusted"\n')
@@ -138,6 +172,7 @@ class TestSetup(unittest.TestCase):
             self.assertTrue(any(b.startswith("config.toml.bak.") for b in
                                 os.listdir(os.path.join(home, ".codex", "backups"))))
 
+    @unittest.skipUnless(tomllib, "tomllib 없음 (Python < 3.11)")
     def test_codex_replaces_multiline_status_line(self):
         with tempfile.TemporaryDirectory() as home:
             text, _ = self._codex(home, '[tui]\nstatus_line = [\n  "git-branch",\n  "codex-version",\n] # 메모\ntheme = "dark"\n')
@@ -146,6 +181,7 @@ class TestSetup(unittest.TestCase):
             self.assertEqual(d["tui"]["theme"], "dark")
             self.assertEqual(text.count("status_line"), 1)
 
+    @unittest.skipUnless(tomllib, "tomllib 없음 (Python < 3.11)")
     def test_codex_appends_tui_table_when_missing(self):
         with tempfile.TemporaryDirectory() as home:
             text, _ = self._codex(home, 'model = "x"\n[features]\nfoo = true\n')
@@ -153,6 +189,7 @@ class TestSetup(unittest.TestCase):
             self.assertEqual(d["tui"]["status_line"], sys_install().CODEX_STATUS_ITEMS)
             self.assertTrue(d["features"]["foo"])
 
+    @unittest.skipUnless(tomllib, "tomllib 없음 (Python < 3.11)")
     def test_codex_creates_config_when_absent(self):
         with tempfile.TemporaryDirectory() as home:
             text, _ = self._codex(home, None)
@@ -161,7 +198,7 @@ class TestSetup(unittest.TestCase):
     def test_codex_broken_toml_left_untouched(self):
         with tempfile.TemporaryDirectory() as home:
             broken = '[tui\nstatus_line = ['
-            text, r = self._codex(home, broken)
+            text, r = self._codex(home, broken, rc=1)
             self.assertEqual(text, broken)
             self.assertIn("Codex", r.stderr)
 

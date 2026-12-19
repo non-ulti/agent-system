@@ -14,8 +14,6 @@ import re
 import subprocess
 import sys
 import time
-import urllib.request
-from datetime import datetime
 
 # --- 설정 상수 (언제든 조정 가능) ---
 BAR_WIDTH = 20
@@ -42,6 +40,9 @@ SEP = f"{DIM} · {RESET}"
 # rate_limits 창 키 -> (표시 이름, 막대 칸 수). 5시간 창과 7일(주간) 창.
 # 막대 칸 수 0 이면 막대 없이 `이름(N% · 남은시간 left)` 텍스트로 표시한다.
 RATE_LIMIT_WINDOWS = (("five_hour", "usage", 0), ("seven_day", "week", WEEK_BAR_WIDTH))
+# agy quota 묶음 키 -> 같은 형식. 여기 없는 키는 표시하지 않는다.
+QUOTA_WINDOWS = (("gemini-5h", "usage", 0), ("gemini-weekly", "week", WEEK_BAR_WIDTH),
+                 ("3p-5h", "3p-5h", 0), ("3p-weekly", "3p", WEEK_BAR_WIDTH))
 
 # --- 모델별 주간 한도 (예: Fable 전용) ---
 # Claude Code가 statusLine에 넘기는 rate_limits에는 모델별 주간 한도가 없어서,
@@ -70,13 +71,9 @@ def format_tokens(n):
 
 
 def format_reset(resets_at):
-    """resets_at(epoch 초 또는 ISO-8601 문자열) -> 남은 시간 축약 문자열. None/파싱 실패 -> None."""
+    """resets_at(epoch 초) -> 남은 시간 축약 문자열. None/숫자 아님 -> None."""
     if resets_at is None:
         return None
-    if isinstance(resets_at, str):
-        resets_at = parse_iso_epoch(resets_at)
-        if resets_at is None:
-            return None
     try:
         remaining = int(resets_at) - int(time.time())
     except (TypeError, ValueError):
@@ -186,44 +183,31 @@ def resolve_cost(data):
 
 
 def quota_windows(quota, model_name):
-    """agy quota -> [(표시 이름, 사용 %, 남은 시간 문자열, 막대 칸 수)].
-    5시간 창은 막대 없이(칸 수 0), 주간 창은 막대로. Gemini 모델을 쓰는 중이면
-    한 번도 안 쓴(100% 남은) 3p-* 묶음은 줄 길이를 위해 생략한다."""
+    """agy quota -> [(표시 이름, 사용 %, 남은 시간 문자열, 막대 칸 수)], QUOTA_WINDOWS 순서.
+    Gemini 모델을 쓰는 중이면 한 번도 안 쓴(100% 남은) 3p-* 묶음은 줄 길이를 위해 생략한다."""
     if not isinstance(quota, dict):
         return []
     gemini = not model_name or "gemini" in model_name.lower()
     out = []
-    for key, info in quota.items():
+    for key, name, width in QUOTA_WINDOWS:
+        info = quota.get(key)
         if not isinstance(info, dict) or info.get("disabled"):
             continue
         rem = info.get("remaining_fraction")
         if not isinstance(rem, (int, float)):
             continue
-        k = str(key).lower()
-        if gemini and k.startswith("3p-") and rem >= 1.0:
+        if gemini and key.startswith("3p-") and rem >= 1.0:
             continue
-        if k in ("gemini-5h", "5h", "five_hour"):
-            order, name, width = 0, "usage", 0
-        elif k in ("gemini-weekly", "weekly", "seven_day"):
-            order, name, width = 1, "week", WEEK_BAR_WIDTH
-        else:
-            order = 2
-            name = re.sub(r"[-_](weekly|quota|limit)$", "", re.sub(r"^gemini[-_]", "", k)) or k
-            width = 0 if ("5h" in k or "five_hour" in k) else WEEK_BAR_WIDTH
-        if info.get("reset_in_seconds") is not None:
-            reset = format_duration(info["reset_in_seconds"])
-        else:
-            reset = format_reset(info.get("reset_time"))
         used = max(0.0, min(100.0, (1.0 - float(rem)) * 100.0))
-        out.append((order, k, name, used, reset, width))
-    out.sort(key=lambda w: (w[0], w[1]))
-    return [(name, used, reset, width) for _, _, name, used, reset, width in out]
+        out.append((name, used, format_duration(info.get("reset_in_seconds")), width))
+    return out
 
 
 def parse_iso_epoch(value):
     """ISO-8601 문자열 -> epoch 초. 실패 시 None."""
     if not value:
         return None
+    from datetime import datetime  # 사용량 조회 때만 필요 — 매 갱신마다 불러오지 않는다
     try:
         return int(datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp())
     except (TypeError, ValueError):
@@ -281,6 +265,7 @@ def read_oauth_token():
 
 
 def fetch_usage(token):
+    import urllib.request  # 불러오는 데 ~20ms: 60초에 한 번인 조회 때만 불러온다
     req = urllib.request.Request(USAGE_URL, headers={
         "Authorization": "Bearer " + token,
         "anthropic-beta": "oauth-2025-04-20",
@@ -380,6 +365,16 @@ def render(data, scoped_limits=None):
             continue
         windows.append((name, rl, format_reset(window.get("resets_at")), width))
     windows += quota_windows(data.get("quota"), model)
+    # 모델별 주간 한도: 리셋 시각이 주간(전체)과 같으면 줄 길이를 위해 남은 시간 생략
+    week_reset = (rate_limits.get("seven_day") or {}).get("resets_at")
+    for lim in scoped_limits or []:
+        if lim.get("percent") is None:
+            continue
+        resets_at = lim.get("resets_at")
+        same = (isinstance(week_reset, (int, float)) and isinstance(resets_at, (int, float))
+                and abs(week_reset - resets_at) < 120)
+        windows.append((str(lim.get("name", "")).lower(), lim["percent"],
+                        None if same else format_reset(resets_at), WEEK_BAR_WIDTH))
     for name, rl, reset, width in windows:
         if width:
             reset_str = f" {_c(DIM, '(' + reset + ' left)')}" if reset else ""
@@ -390,22 +385,6 @@ def render(data, scoped_limits=None):
             continue
         label = f"{name}({round(rl)}% · {reset} left)" if reset else f"{name}({round(rl)}%)"
         seg2.append(_c(DIM, label))
-
-    # 모델별 주간 한도: 리셋 시각이 주간(전체)과 같으면 줄 길이를 위해 생략
-    week_reset = (rate_limits.get("seven_day") or {}).get("resets_at")
-    for lim in scoped_limits or []:
-        pct = lim.get("percent")
-        if pct is None:
-            continue
-        resets_at = lim.get("resets_at")
-        same = (isinstance(week_reset, (int, float)) and isinstance(resets_at, (int, float))
-                and abs(week_reset - resets_at) < 120)
-        reset = None if same else format_reset(resets_at)
-        reset_str = f" {_c(DIM, '(' + reset + ' left)')}" if reset else ""
-        seg2.append(
-            f"{_c(DIM, str(lim.get('name', '')).lower())} {make_bar(pct, WEEK_BAR_WIDTH)} "
-            f"{_c(pick_color(pct), str(round(pct)) + '%')}{reset_str}"
-        )
 
     lines = []
     if seg1:

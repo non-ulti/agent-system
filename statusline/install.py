@@ -67,18 +67,34 @@ def link_script(src, dest, backup_dir):
 
 
 def merge_json_status_line(path, value, backup_dir):
-    backup(path, backup_dir)
+    """settings.json의 statusLine만 value로 바꾼다. 이미 같으면 아무것도 하지 않는다.
+    파일이 있는데 JSON 객체로 읽히지 않으면(주석·문법 오류) 다른 설정을 날리지 않도록
+    덮어쓰지 않고 RuntimeError를 낸다."""
     try:
         with open(path) as f:
             data = json.load(f)
-        if not isinstance(data, dict):
-            data = {}
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         data = {}
+    except ValueError as e:
+        raise RuntimeError(f"{path}를 JSON으로 읽을 수 없어 건드리지 않았습니다: {e}")
+    if not isinstance(data, dict):
+        raise RuntimeError(f"{path}가 JSON 객체가 아니라 건드리지 않았습니다")
+    if data.get("statusLine") == value:
+        return
+    backup(path, backup_dir)
     data["statusLine"] = value
     with open(path, "w") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
+
+
+def install_script_tool(src, tool_dir, status_line):
+    """스크립트를 쓰는 도구(Claude·Antigravity) 하나에 설치. 설정을 먼저 확인해서,
+    읽을 수 없으면 심링크도 건드리지 않는다."""
+    os.makedirs(tool_dir, exist_ok=True)
+    backups = os.path.join(tool_dir, "backups")
+    merge_json_status_line(os.path.join(tool_dir, "settings.json"), status_line, backups)
+    link_script(src, os.path.join(tool_dir, "statusline.py"), backups)
 
 
 def set_codex_status_line(text, items):
@@ -116,52 +132,47 @@ def install_codex(codex_dir):
         pass  # 3.11 미만: 검증 생략
     except Exception as e:  # 깨진 결과는 쓰지 않는다
         raise RuntimeError(f"config.toml 수정 결과가 올바른 TOML이 아니라 건드리지 않았습니다: {e}")
-    backup(path, os.path.join(codex_dir, "backups"))
-    with open(path, "w") as f:
-        f.write(new)
+    if new != old:  # 이미 같으면 백업도 쓰기도 하지 않는다
+        backup(path, os.path.join(codex_dir, "backups"))
+        with open(path, "w") as f:
+            f.write(new)
     return path
 
 
 def main(src):
     home = os.path.expanduser("~")
-    done = []
     src = install_stable_copy(src, home)  # 이후 모든 심링크는 이 고정 복사본을 가리킨다
-
-    claude = os.path.join(home, ".claude")
-    link_script(src, os.path.join(claude, "statusline.py"), os.path.join(claude, "backups"))
-    merge_json_status_line(os.path.join(claude, "settings.json"),
-                           {"type": "command", "command": "~/.claude/statusline.py"},
-                           os.path.join(claude, "backups"))
-    done.append(("Claude Code", os.path.join(claude, "statusline.py"), os.path.join(claude, "settings.json")))
-
     agy = os.path.join(home, ".gemini", "antigravity-cli")
-    if os.path.isdir(agy):
-        link_script(src, os.path.join(agy, "statusline.py"), os.path.join(agy, "backups"))
-        merge_json_status_line(os.path.join(agy, "settings.json"),
-                               {"type": "command", "command": "~/.gemini/antigravity-cli/statusline.py",
-                                "enabled": True},
-                               os.path.join(agy, "backups"))
-        done.append(("Antigravity", os.path.join(agy, "statusline.py"), os.path.join(agy, "settings.json")))
-
     codex = os.path.join(home, ".codex")
-    codex_path = None
+    targets = [("Claude Code", os.path.join(home, ".claude"),
+                {"type": "command", "command": "~/.claude/statusline.py"})]
+    if os.path.isdir(agy):
+        targets.append(("Antigravity", agy, {"type": "command", "enabled": True,
+                                             "command": "~/.gemini/antigravity-cli/statusline.py"}))
+    done, failed = [], []
+    for name, tool_dir, status_line in targets:
+        try:
+            install_script_tool(src, tool_dir, status_line)
+            done.append(f"  {name}: 심링크 {os.path.join(tool_dir, 'statusline.py')} -> {src}\n"
+                        f"  {' ' * len(name)}  설정   {os.path.join(tool_dir, 'settings.json')} (statusLine 키)")
+        except RuntimeError as e:
+            failed.append(f"! {name}: {e}")
     if os.path.isdir(codex):
         try:
-            codex_path = install_codex(codex)
+            done.append(f"  Codex: {install_codex(codex)} [tui] status_line = 내장 항목 "
+                        f"{len(CODEX_STATUS_ITEMS)}개 (사용자 스크립트 미지원이라 모양은 다름)")
         except RuntimeError as e:
-            print(f"! Codex: {e}", file=sys.stderr)
+            failed.append(f"! Codex: {e}")
 
-    print("✓ statusLine 설치 완료. 각 도구의 새 세션 또는 재시작에서 반영됩니다.")
-    for name, link, settings in done:
-        print(f"  {name}: 심링크 {link} -> {src}")
-        print(f"  {' ' * len(name)}  설정   {settings} (statusLine 키 머지)")
-    if codex_path:
-        print(f"  Codex: {codex_path} [tui] status_line = 내장 항목 {len(CODEX_STATUS_ITEMS)}개"
-              " (사용자 스크립트 미지원이라 모양은 다름)")
+    if done:
+        print("✓ statusLine 설치 완료. 각 도구의 새 세션 또는 재시작에서 반영됩니다.")
+        print("\n".join(done))
     skipped = [n for n, d in (("Antigravity", agy), ("Codex", codex)) if not os.path.isdir(d)]
     if skipped:
         print(f"  건너뜀(설치 안 됨): {', '.join(skipped)}")
-    return 0
+    for msg in failed:
+        print(msg, file=sys.stderr)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

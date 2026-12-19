@@ -252,7 +252,8 @@ class TestStatusline(unittest.TestCase):
         self.assertIsNone(sl.resolve_cost({"cost": {}}))
 
     def test_quota_shows_3p_when_used_or_non_gemini(self):
-        quota = {"3p-weekly": {"remaining_fraction": 0.8, "reset_in_seconds": 7200},
+        quota = {"unknown-bucket": {"remaining_fraction": 0.1},  # 모르는 키는 표시 안 함
+                 "3p-weekly": {"remaining_fraction": 0.8, "reset_in_seconds": 7200},
                  "3p-5h": {"remaining_fraction": 1},
                  "gemini-weekly": {"remaining_fraction": 0.5}}
         names = [w[0] for w in sl.quota_windows(quota, "Gemini Neon")]
@@ -264,10 +265,6 @@ class TestStatusline(unittest.TestCase):
         for bad in (None, [], {"x": None}, {"x": {"remaining_fraction": "?"}},
                     {"gemini-5h": {"remaining_fraction": 0.1, "disabled": True}}):
             self.assertEqual(sl.quota_windows(bad, None), [])
-
-    def test_format_reset_iso(self):
-        self.assertIsNone(sl.format_reset("not-a-date"))
-        self.assertEqual(sl.format_reset("2000-01-01T00:00:00Z"), "now")
 
     SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "statusline.py")
 
