@@ -60,6 +60,10 @@ class TestSetup(unittest.TestCase):
                 d = json.load(f)
             self.assertEqual(d["statusLine"]["type"], "command")
             self.assertEqual(d["statusLine"]["command"], "~/.claude/statusline.py")
+            # 설치 안 된 도구는 폴더를 만들지 않고 건너뛴다
+            self.assertFalse(os.path.exists(os.path.join(home, ".gemini")))
+            self.assertFalse(os.path.exists(os.path.join(home, ".codex")))
+            self.assertIn("건너뜀", r.stdout)
 
     def test_preserves_existing_keys_and_backs_up(self):
         with tempfile.TemporaryDirectory() as home:
@@ -100,26 +104,22 @@ class TestSetup(unittest.TestCase):
             self.assertTrue(any(b.startswith("statusline.py.bak.") for b in backups))  # 직접 만든 것 백업
             self.assertTrue(any(b.startswith("settings.json.bak.") for b in backups))
 
-    def test_skips_tools_not_installed(self):
+    def test_rerun_changes_nothing(self):
+        """다시 실행해도 바로가기는 그대로고, 바뀐 게 없으니 백업도 생기지 않는다.
+        (처음에 설정 파일이 없어 첫 실행도 백업이 없다 — backups 폴더가 없어야 한다)"""
         with tempfile.TemporaryDirectory() as home:
-            r = self._run(home)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertFalse(os.path.exists(os.path.join(home, ".gemini")))
-            self.assertFalse(os.path.exists(os.path.join(home, ".codex")))
-            self.assertIn("건너뜀", r.stdout)
-
-    def test_rerun_keeps_symlinks(self):
-        with tempfile.TemporaryDirectory() as home:
-            os.makedirs(os.path.join(home, ".gemini", "antigravity-cli"))
+            tools = (".claude", ".codex", os.path.join(".gemini", "antigravity-cli"))
+            for d in tools:
+                os.makedirs(os.path.join(home, d))
             self.assertEqual(self._run(home).returncode, 0)
             r = self._run(home)
             self.assertEqual(r.returncode, 0, r.stderr)
-            dest = os.path.join(home, ".gemini", "antigravity-cli", "statusline.py")
-            self.assertStable(home, dest)
-            # 백업할 것이 없었으므로 backups 폴더 자체가 생기지 않는다
-            self.assertFalse(os.path.exists(os.path.join(home, ".gemini", "antigravity-cli", "backups")))
+            for d in tools:
+                self.assertFalse(os.path.exists(os.path.join(home, d, "backups")), d)
+            self.assertStable(home, os.path.join(home, ".gemini", "antigravity-cli", "statusline.py"))
+            with open(os.path.join(home, ".codex", "config.toml")) as f:
+                self.assertEqual(f.read().count("status_line"), 1)
 
-    # --- Codex ---
     def test_broken_settings_json_left_untouched(self):
         """주석·문법 오류로 못 읽는 settings.json은 덮어쓰지 않고, 그 도구는 건너뛴다."""
         with tempfile.TemporaryDirectory() as home:
@@ -135,20 +135,7 @@ class TestSetup(unittest.TestCase):
                 self.assertEqual(f.read(), broken)
             self.assertFalse(os.path.lexists(os.path.join(cdir, "statusline.py")))
 
-    def test_rerun_makes_no_new_backups(self):
-        with tempfile.TemporaryDirectory() as home:
-            for d in (".claude", ".codex", os.path.join(".gemini", "antigravity-cli")):
-                os.makedirs(os.path.join(home, d))
-                with open(os.path.join(home, d, "settings.json" if d != ".codex" else "config.toml"), "w") as f:
-                    f.write("{}" if d != ".codex" else "")
-            self.assertEqual(self._run(home).returncode, 0)
-            snap = lambda: {d: sorted(os.listdir(os.path.join(home, d, "backups")))
-                            for d in (".claude", ".codex", os.path.join(".gemini", "antigravity-cli"))}
-            before = snap()
-            r = self._run(home)
-            self.assertEqual(r.returncode, 0, r.stderr)
-            self.assertEqual(snap(), before)
-
+    # --- Codex ---
     def _codex(self, home, text, rc=0):
         cdir = os.path.join(home, ".codex")
         os.makedirs(cdir)

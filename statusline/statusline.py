@@ -150,9 +150,7 @@ def branch_from_git(cwd):
 
 
 def resolve_branch(data):
-    ws = data.get("workspace")
-    cwd = (ws.get("current_dir") if isinstance(ws, dict) else None) or data.get("cwd")
-    return branch_from_worktree(data) or branch_from_git(cwd)
+    return branch_from_worktree(data) or branch_from_git(data.get("cwd"))
 
 
 def resolve_model_and_effort(data):

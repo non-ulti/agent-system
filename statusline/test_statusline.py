@@ -144,7 +144,9 @@ class TestStatusline(unittest.TestCase):
     USAGE = {
         "limits": [
             {"kind": "session", "percent": 3, "resets_at": "2026-12-19T12:10:00+00:00"},
-            {"kind": "weekly_all", "percent": 0, "resets_at": "2026-12-22T06:00:00+00:00"},
+            # scope_key가 있어도 weekly_scoped가 아니면 고르지 않아야 한다
+            {"kind": "weekly_all", "percent": 0, "scope_key": "all",
+             "resets_at": "2026-12-22T06:00:00+00:00"},
             {"kind": "weekly_scoped", "percent": 1, "scope_key": "fable",
              "resets_at": "2026-12-22T06:00:00+00:00",
              "scope": {"model": {"id": None, "display_name": "Fable"}}},
